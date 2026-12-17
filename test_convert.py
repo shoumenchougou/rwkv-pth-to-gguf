@@ -1,41 +1,72 @@
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import convert
 
 
 class PlanTest(unittest.TestCase):
-    def plan(self, *args):
-        result = subprocess.run(
+    def invoke(self, *args, check=True):
+        return subprocess.run(
             [sys.executable, str(convert.ROOT / "convert.py"),
              "rwkv7-g1n-1.5b-20261212-ctx65536.pth", "--plan", *args],
-            env={**os.environ, "RWKV_QUANTIZER": ""}, capture_output=True,
-            text=True, check=True)
-        return json.loads(result.stdout)
+            capture_output=True, text=True, check=check)
 
     def test_defaults(self):
-        plan = self.plan()
-        self.assertEqual(list(plan), ["FP16", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"])
-        self.assertIn("65536", plan["FP16"])
-        for q in convert.QUANTS:
-            cmd = plan[q]
-            self.assertIn("b13408", cmd[0])
-            self.assertEqual(cmd[-1], q)
-            self.assertEqual(cmd[1:-3], ["--token-embedding-type", "q6_k"]
-                             if q in ("Q4_K_M", "Q5_K_M") else [])
+        plan = json.loads(self.invoke().stdout)
+        self.assertEqual(list(plan), ["Q4_K_M", "Q5_K_M", "Q6_K"])
+        for q, cmd in plan.items():
+            self.assertEqual(Path(cmd[2]), convert.SCRIPT)
+            self.assertEqual(Path(cmd[3]).suffix, ".pth")
+            self.assertEqual(cmd[cmd.index("--bits") + 1], q[1])
+            self.assertEqual(cmd[cmd.index("--context") + 1], "65536")
+            self.assertEqual(cmd[cmd.index("--preset") + 1], "extended")
+            for name, asset in [("--vocab", convert.VOCAB), ("--chat-template", convert.TEMPLATE)]:
+                self.assertEqual(Path(cmd[cmd.index(name) + 1]), asset)
+                self.assertTrue(asset.is_file())
+            self.assertEqual(Path(cmd[-1]).name, f"rwkv7-g1n-1.5b-{q}.gguf")
 
-    def test_override(self):
-        tool = Path("old build") / convert.EXE
-        plan = self.plan("--quantizer", str(tool), "--threads", "8", "--imatrix", "matrix.dat")
-        for q in convert.QUANTS:
-            self.assertEqual(plan[q][:3], [str(tool.resolve()), "--imatrix", "matrix.dat"])
-            self.assertEqual(plan[q][-2:], [q, "8"])
+    def test_one_bit_width(self):
+        plan = json.loads(self.invoke("--bits", "4", "--tile", "1024", "--chunk", "2048").stdout)
+        self.assertEqual(list(plan), ["Q4_K_M"])
+        cmd = plan["Q4_K_M"]
+        self.assertEqual(cmd[cmd.index("--tile") + 1], "1024")
+        self.assertEqual(cmd[cmd.index("--chunk") + 1], "2048")
 
-    def test_context_conflict(self):
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.plan("--context-length", "8192")
+    def test_bad_options(self):
+        for args in [("--bits", "4", "4"), ("--bits", "8"), ("--tile", "0"),
+                     ("--context-length", "8192"), ("--chunk", "-1")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, check=False).returncode, 2)
 
+    def test_existing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rwkv7-g1n-2.9b-20261212-ctx65536.pth"
+            src.touch()
+            folder = Path(tmp) / "rwkv7-g1n-2.9b-quant-gguf"
+            folder.mkdir()
+            result = subprocess.run([sys.executable, str(convert.ROOT / "convert.py"),
+                                     str(src), "--output", tmp], capture_output=True, text=True)
+            self.assertIn("output exists", result.stderr)
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_windows_bridge_passes_paths_as_arguments(self):
+        args = type("Args", (), dict(source=Path("a b.pth"), output=Path("out"), bits=[4, 6],
+                                    tile=1024, chunk=2048, context_length=65536, readme=Path("card.md")))
+        with patch.dict(convert.os.environ, RWKV_WSL_PYTHON="/venv/bin/python"), \
+             patch("subprocess.check_output", side_effect=lambda cmd, **kw: cmd[-1]), \
+             patch("subprocess.run") as run:
+            convert.wsl(args)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:3], ["wsl.exe", "-e", "/venv/bin/python"])
+        self.assertIn(str(args.source.resolve()), cmd)
+        self.assertEqual(cmd[cmd.index("--bits") + 1:cmd.index("--tile")], ["4", "6"])
+        self.assertEqual(cmd[-1], str(args.readme.resolve()))
+
+
+if __name__ == "__main__":
+    unittest.main()

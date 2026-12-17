@@ -1,4 +1,4 @@
-"""Convert one RWKV-7 World checkpoint to FP16 and four llama.cpp quantizations."""
+"""Quantize an RWKV-7 G1 World checkpoint on CUDA, locally or via WSL."""
 import argparse
 import hashlib
 import json
@@ -8,17 +8,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = "llama-b13408-bin-win-cpu-x64"
-EXE = "llama-quantize.exe" if os.name == "nt" else "llama-quantize"
-QUANTS = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0")
+SCRIPT = ROOT / "scripts/quantize_rwkv7.py"
+VOCAB = ROOT / "assets/rwkv_vocab_v20230424.txt"
 TEMPLATE = ROOT / "assets/fla-common/chat_template.jinja"
-
-
-def default_tool():
-    candidates = [ROOT / "tools" / TOOLS / EXE, ROOT.parent / TOOLS / EXE]
-    return next((p for p in candidates if p.is_file()), candidates[0])
+QUANTS = {4: "Q4_K_M", 5: "Q5_K_M", 6: "Q6_K"}
+PROJECTIONS = ("time_mix_key", "time_mix_value", "time_mix_receptance",
+               "time_mix_output", "channel_mix_key", "channel_mix_value")
 
 
 def sha256(path):
@@ -26,49 +24,76 @@ def sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def quant_command(tool, fp16, target, qtype, threads, imatrix):
-    cmd = [str(tool)]
-    if imatrix:
-        cmd.extend(["--imatrix", str(imatrix)])
-    if qtype in ["Q4_K_M", "Q5_K_M"]:
-        cmd.extend(["--token-embedding-type", "q6_k"])
-    cmd.extend([str(fp16), str(target), qtype])
-    if threads:
-        cmd.append(str(threads))
-    return cmd
-
-
-def validate(path, ctx, qtype, reference):
-    from gguf import GGUFReader
-    reader = GGUFReader(str(path))
-    for key, value in {"general.architecture": "rwkv7", "rwkv7.context_length": ctx,
-                       "tokenizer.chat_template": TEMPLATE.read_text(encoding="utf-8")}.items():
-        if reader.get_field(key).contents() != value:
-            raise ValueError(f"{path}: incorrect {key}")
-    tensors = {t.name: t for t in reader.tensors}
-    # b13408 pads ranks to 4 with trailing unit axes in GGML order.
-    shapes = {name: tuple(map(int, t.shape)) + (1,) * (4 - len(t.shape))
-              for name, t in tensors.items()}
+def validate(path, ctx, bits, reference=None):
+    from gguf import GGUFReader, LlamaFileType
+    g = GGUFReader(str(path))
+    expected = {
+        "general.architecture": "rwkv7",
+        "general.file_type": int(getattr(LlamaFileType, "MOSTLY_" + QUANTS[bits])),
+        "rwkv7.context_length": ctx,
+        "tokenizer.chat_template": TEMPLATE.read_text(encoding="utf-8"),
+        "tokenizer.ggml.bos_token_id": 0, "tokenizer.ggml.eos_token_id": 0,
+    }
+    for name, value in expected.items():
+        if not g.get_field(name) or g.get_field(name).contents() != value:
+            raise ValueError(f"{path}: incorrect {name}")
+    layers = g.get_field("rwkv7.block_count").contents()
+    tensors = {t.name: t for t in g.tensors}
+    if len(tensors) != 6 + 28 * layers or len(tensors) != len(g.tensors):
+        raise ValueError(f"{path}: missing or duplicate tensors")
+    kinds = {f"blk.{i}.{role}.weight": f"Q{bits}_K"
+             for i in range(layers) for role in PROJECTIONS}
+    kinds.update({"token_embd.weight": "Q6_K", "output.weight": f"Q{bits}_K"})
+    for name, kind in kinds.items():
+        if name not in tensors or tensors[name].tensor_type.name != kind:
+            raise ValueError(f"{path}: expected {kind} for {name}")
+    shapes = {k: tuple(map(int, t.shape)) for k, t in tensors.items()}
     if reference is not None and shapes != reference:
         raise ValueError(f"{path}: tensor names or shapes changed")
-    if max(t.data_offset + t.n_bytes for t in tensors.values()) > path.stat().st_size:
-        raise ValueError(f"{path}: truncated payload")
-    emb = tensors["token_embd.weight"].tensor_type.name
-    expected = {"FP16": "F16", "Q8_0": "Q8_0"}.get(qtype, "Q6_K")
-    if emb != expected:
-        raise ValueError(f"{path}: expected {expected} embedding, got {emb}")
-    return shapes, {"file": path.name, "bytes": path.stat().st_size, "embedding": emb,
-                    "tensors": len(tensors), "sha256": sha256(path)}
+    end = g.data_offset
+    for t in sorted(g.tensors, key=lambda t: t.data_offset):
+        if t.data_offset < end or t.data_offset % g.alignment or not t.n_bytes:
+            raise ValueError(f"{path}: invalid tensor span: {t.name}")
+        end = t.data_offset + t.n_bytes
+    if end != path.stat().st_size:
+        raise ValueError(f"{path}: invalid file length")
+    return shapes, {"file": path.name, "bytes": int(end), "tensors": len(tensors),
+                    "body_and_head": f"Q{bits}_K", "embedding": "Q6_K", "sha256": sha256(path)}
+
+
+def command(src, target, ctx, bits, args):
+    return [sys.executable, "-u", str(SCRIPT), str(src), "--bits", str(bits),
+            "--preset", "extended", "--context", str(ctx), "--vocab", str(VOCAB),
+            "--chat-template", str(TEMPLATE), "--chunk", str(args.chunk),
+            "--tile", str(args.tile), "-o", str(target)]
+
+
+def wsl(args):
+    def query(*argv):
+        return subprocess.check_output(["wsl.exe", "-e", *argv], encoding="utf-8").strip()
+
+    def linux(path):
+        return query("wslpath", "-a", "-u", str(path.resolve()))
+
+    python = os.environ.get("RWKV_WSL_PYTHON") or query("printenv", "HOME") + "/.venvs/rwkv-gguf/bin/python"
+    cmd = ["wsl.exe", "-e", python, "-u", linux(Path(__file__)), linux(args.source),
+           "--output", linux(args.output), "--bits", *map(str, args.bits),
+           "--tile", str(args.tile), "--chunk", str(args.chunk)]
+    if args.context_length:
+        cmd += ["--context-length", str(args.context_length)]
+    if args.readme:
+        cmd += ["--readme", linux(args.readme)]
+    subprocess.run(cmd, check=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("--output", type=Path, default=Path("dist"))
-    p.add_argument("--quantizer", type=Path, default=os.getenv("RWKV_QUANTIZER") or default_tool())
+    p.add_argument("--bits", nargs="+", type=int, choices=QUANTS, default=list(QUANTS))
     p.add_argument("--context-length", type=int)
-    p.add_argument("--threads", type=int)
-    p.add_argument("--imatrix", type=Path)
+    p.add_argument("--tile", type=int, default=2048)
+    p.add_argument("--chunk", type=int, default=4096)
     p.add_argument("--readme", type=Path, help="Model card to copy into the GGUF folder")
     p.add_argument("--plan", action="store_true")
     a = p.parse_args()
@@ -78,42 +103,44 @@ def main():
         p.error("expected rwkv7-<series>-<size>b-...pth")
     tag = re.search(r"-ctx(\d+)(?:-|$)", src.stem, re.I)
     ctx = a.context_length if a.context_length is not None else int(tag[1]) if tag else 0
-    if ctx <= 0 or (a.threads is not None and a.threads <= 0):
-        p.error("provide positive --context-length (or -ctxNNN in filename) and threads")
+    if min(ctx, a.chunk, a.tile) <= 0 or len(set(a.bits)) != len(a.bits):
+        p.error("use positive context, chunk and tile sizes and unique bit widths")
     if tag and int(tag[1]) != ctx:
         p.error("context length conflicts with filename")
     prefix = m[1]
     out = a.output.resolve() / (prefix + "-quant-gguf")
-    fp16 = out / (src.stem + "-FP16.gguf")
-    tool = a.quantizer.resolve()
-    commands = {"FP16": [sys.executable, str(ROOT / "scripts/convert_rwkv_pth_to_gguf.py"),
-                         "--use-temp-file", "--outtype", "f16", "--outfile", str(fp16),
-                         "--context-length", str(ctx), str(src), str(ROOT / "assets/rwkv_vocab_v20230424.txt")]}
-    files = {"FP16": fp16}
-    for q in QUANTS:
-        files[q] = out / f"{prefix}{'-imatrix' if a.imatrix else ''}-{q}.gguf"
-        commands[q] = quant_command(tool, fp16, files[q], q, a.threads, a.imatrix)
+    manifest = out.with_name(out.name + ".manifest.json")
+    names = {b: f"{prefix}-{QUANTS[b]}.gguf" for b in a.bits}
     if a.plan:
-        print(json.dumps(commands, indent=2, ensure_ascii=False))
+        print(json.dumps({QUANTS[b]: command(src, out / name, ctx, b, a)
+                          for b, name in names.items()}, indent=2, ensure_ascii=False))
         return
-    for path in (src, tool, a.imatrix, a.readme, TEMPLATE, ROOT / "assets/rwkv_vocab_v20230424.txt"):
+    for path in (src, SCRIPT, a.readme, TEMPLATE, VOCAB):
         if path and not path.is_file():
             p.error(f"missing file: {path}")
-    if out.exists():
+    if out.exists() or manifest.exists():
         p.error(f"output exists, choose another --output: {out}")
-    out.mkdir(parents=True)
+    if os.name == "nt":
+        return wsl(a)
+    out.parent.mkdir(parents=True, exist_ok=True)
     records = []
     reference = None
-    for q, cmd in commands.items():
-        subprocess.run(cmd, check=True)
-        reference, info = validate(files[q], ctx, q, reference)
-        records.append(info)
-    if a.readme:
-        shutil.copyfile(a.readme, out / "README.md")
-    report = {"source": src.name, "source_sha256": sha256(src), "context": ctx,
-              "quantizer": tool.parent.name + "/" + tool.name, "quantizer_sha256": sha256(tool),
-              "imatrix_sha256": sha256(a.imatrix) if a.imatrix else None, "files": records}
-    (out / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    # Keep incomplete runs out of the upload script's *-quant-gguf discovery.
+    with tempfile.TemporaryDirectory(prefix=".rwkv-", dir=out.parent) as tmp:
+        stage = Path(tmp)
+        for b, name in names.items():
+            target = stage / name
+            subprocess.run(command(src, target, ctx, b, a), check=True)
+            reference, info = validate(target, ctx, b, reference)
+            records.append(info)
+        if a.readme:
+            shutil.copyfile(a.readme, stage / "README.md")
+        report = {"source": src.name, "source_sha256": sha256(src), "context": ctx,
+                  "quantizer": SCRIPT.name, "quantizer_sha256": sha256(SCRIPT),
+                  "template_sha256": sha256(TEMPLATE), "preset": "extended", "files": records}
+        with manifest.open("x", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+        stage.rename(out)
     print(f"Verified {len(records)} files in {out}")
 
 
