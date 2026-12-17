@@ -1,0 +1,5 @@
+# Native Windows x64, Python 3.12. Install the CUDA wheel first (see README).
+torch==2.9.1+cu128
+triton-windows==3.7.1.post27
+gguf==0.19.0
+numpy==2.5.2

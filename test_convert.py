@@ -67,6 +67,38 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--bits") + 1:cmd.index("--tile")], ["4", "6"])
         self.assertEqual(cmd[-1], str(args.readme.resolve()))
 
+    def test_windows_native_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rwkv7-g1n-1.5b-ctx65536.pth"
+            src.touch()
+            args = ["convert.py", str(src), "--output", tmp, "--bits", "4"]
+            with patch.object(sys, "platform", "win32"), patch.object(sys, "argv", args), \
+                 patch.dict(convert.os.environ, RWKV_GGUF_USE_WSL="0"), \
+                 patch.object(convert, "wsl") as bridge, patch("subprocess.run") as run, \
+                 patch.object(convert, "validate", return_value=({}, {})):
+                convert.main()
+                bridge.assert_not_called()
+                self.assertEqual(run.call_args.args[0][:3], [sys.executable, "-u", str(convert.SCRIPT)])
+
+    def test_wsl_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rwkv7-g1n-1.5b-ctx65536.pth"
+            src.touch()
+            for flag, env in [(["--wsl"], "0"), ([], "1")]:
+                args = ["convert.py", str(src), "--output", tmp, *flag]
+                with patch.object(sys, "platform", "win32"), patch.object(sys, "argv", args), \
+                     patch.dict(convert.os.environ, RWKV_GGUF_USE_WSL=env), \
+                     patch("shutil.which", return_value="wsl.exe"), patch.object(convert, "wsl") as bridge:
+                    convert.main()
+                    bridge.assert_called_once()
+
+    def test_wsl_flag_rejected_inside_linux(self):
+        with patch.object(sys, "platform", "linux"), \
+             patch.object(sys, "argv", ["convert.py", "rwkv7-g1n-1.5b-ctx65536.pth", "--wsl"]), \
+             patch("sys.stderr"), self.assertRaises(SystemExit) as error:
+            convert.main()
+        self.assertEqual(error.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

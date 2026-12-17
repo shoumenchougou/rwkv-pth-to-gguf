@@ -1,0 +1,43 @@
+{
+  "checkpoint": "rwkv7-g1n-1.5b-20261212-ctx65536.pth",
+  "source_sha256": "060aabe067d97bfd085f14f36fb13f23610b6fecee994ab629d4950a4e7789c3",
+  "quantizer_sha256": "a2a954c76a43c8d940e216ae2f322c4186e7773bdea59587c87b891689630d78",
+  "template_sha256": "6929421a9212aff1046602142253e86bdcbb5b0f9d0045bf3f62ef4fd70d1e7d",
+  "calibration": "extended",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "data": "https://huggingface.co/datasets/Jellyfish042/UncheatableEval-2026-10/tree/87a300906c15c2433c5285035042dabdcbec0725",
+  "perplexity": {
+    "backend": "llama-perplexity b8419 CUDA",
+    "samples": "6th per category, ordered by category name, joined with LF LF",
+    "context": 512,
+    "chunks": 53
+  },
+  "uncheatable": {
+    "evaluator": "https://github.com/Jellyfish042/uncheatable_eval/blob/b18f91c6bc65f67e95a9f8519ae4a556d3269330/evaluator.py",
+    "samples": "first 5 per category, 75 documents",
+    "tokens": 136217,
+    "metric": "macro category compression rate in percent, BF16 cross-entropy"
+  },
+  "models": {
+    "fp16": {
+      "sha256": "50503ca42def531550e33326a5ab6a478f4ca2a5ab847d5be144f580d8e78b17",
+      "ppl": 7.4408,
+      "compression_percent": 8.066872266613217
+    },
+    "old4": {
+      "sha256": "b81cdeb932be80d518dd82498b2094a24e3eeff10712eb14599d2ebfc4483981",
+      "ppl": 8.1174,
+      "compression_percent": 8.45042877992596
+    },
+    "windows": {
+      "sha256": "e379d7ed5e1c2c5a9be7fee5f680cbccdf730cf1e6baa661078843fbd2d08c22",
+      "ppl": 7.7553,
+      "compression_percent": 8.245708332040888
+    },
+    "wsl": {
+      "sha256": "994cd354524110eb7d8169156f8417584960d0f11c8faca05c4813f406a7b094",
+      "ppl": 7.7741,
+      "compression_percent": 8.242665748720555
+    }
+  }
+}

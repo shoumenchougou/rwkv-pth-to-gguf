@@ -1,4 +1,4 @@
-"""Quantize an RWKV-7 G1 World checkpoint on CUDA, locally or via WSL."""
+"""Quantize RWKV-7 G1 on CUDA with the current Python, or opt into WSL on Windows."""
 import argparse
 import hashlib
 import json
@@ -95,8 +95,13 @@ def main():
     p.add_argument("--tile", type=int, default=2048)
     p.add_argument("--chunk", type=int, default=4096)
     p.add_argument("--readme", type=Path, help="Model card to copy into the GGUF folder")
+    p.add_argument("--wsl", action="store_true",
+                   default=sys.platform == "win32" and os.environ.get("RWKV_GGUF_USE_WSL") == "1",
+                   help="Run in WSL2 instead of native Windows (also RWKV_GGUF_USE_WSL=1)")
     p.add_argument("--plan", action="store_true")
     a = p.parse_args()
+    if a.wsl and sys.platform != "win32":
+        p.error("--wsl is for Windows hosts only; run directly inside Linux or WSL2")
     src = a.source.resolve()
     m = re.fullmatch(r"(rwkv7-[\w.]+-\d+(?:\.\d+)?b)(?:-.*)?", src.stem, re.I)
     if not m or src.suffix.lower() != ".pth":
@@ -112,6 +117,8 @@ def main():
     manifest = out.with_name(out.name + ".manifest.json")
     names = {b: f"{prefix}-{QUANTS[b]}.gguf" for b in a.bits}
     if a.plan:
+        if a.wsl:
+            print("WSL2 requested. Preview uses host paths; no WSL process started.", file=sys.stderr)
         print(json.dumps({QUANTS[b]: command(src, out / name, ctx, b, a)
                           for b, name in names.items()}, indent=2, ensure_ascii=False))
         return
@@ -120,7 +127,9 @@ def main():
             p.error(f"missing file: {path}")
     if out.exists() or manifest.exists():
         p.error(f"output exists, choose another --output: {out}")
-    if os.name == "nt":
+    if a.wsl:
+        if not shutil.which("wsl.exe"):
+            p.error("wsl.exe not found. Omit --wsl and unset RWKV_GGUF_USE_WSL for native Windows.")
         return wsl(a)
     out.parent.mkdir(parents=True, exist_ok=True)
     records = []
