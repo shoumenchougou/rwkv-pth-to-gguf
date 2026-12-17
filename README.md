@@ -1,10 +1,14 @@
 # RWKV-7 GGUF 转换工具
 
-将 RWKV-7 World 词表的 PyTorch 检查点转换成 FP16 GGUF，再从同一份 FP16 分别量化为 Q4_K_M、Q5_K_M、Q6_K、Q8_0。全程本地运行，不登录、不上传。适用于使用本仓库词表及聊天格式的文本模型，不适用于 RWKV-VL 或自定义词表。
+将 RWKV-7 World 词表的 PyTorch 检查点转换成 FP16 GGUF，再从同一份 FP16 分别量化为 Q4_K_M、Q5_K_M、Q6_K、Q8_0。
+
+本工具全程本地运行，不登录、不上传。适用于使用本仓库词表及聊天格式的文本模型，不适用于 RWKV-VL 或自定义词表。
 
 ## 快速开始
 
-在仓库根目录运行。建议使用 Python 3.12，量化阶段只需 CPU。下面以 Windows x64、PowerShell、uv 为例：
+在仓库根目录运行。建议使用 Python 3.12，量化阶段只需 CPU。
+
+下面以 Windows x64、PowerShell、uv 为例：
 
 ```powershell
 uv venv --python 3.12
@@ -39,7 +43,11 @@ if qtype in ["Q4_K_M", "Q5_K_M"]:
     cmd.extend(["--token-embedding-type", "q6_k"])
 ```
 
-`token_embd.weight` 把每个输入 token ID 映射成模型第一层接收的向量。我们愿意用少量额外空间降低这些向量的量化误差，同时保留主体权重的低比特配置。这是发布策略，不是 RWKV-7 的硬性格式要求。参数只指定输入嵌入，不指定输出头，也不会把整个模型改成 Q6_K。Q6_K 默认已达到这个精度；对 Q8_0 强制 Q6_K 反而会降低嵌入精度。
+`token_embd.weight` 把每个输入 token ID 映射成模型第一层接收的向量。我们愿意用少量额外空间降低这些向量的量化误差，同时保留主体权重的低比特配置。注意这是发布策略，不是 RWKV-7 的硬性格式要求。
+
+参数只指定输入嵌入，不指定输出头，也不会把整个模型改成 Q6_K。
+
+警告：Q6_K 默认已达到这个精度；对 Q8_0 强制 Q6_K 反而会降低嵌入精度。
 
 用同一份 G1n 1.5B 20261212 FP16、b13408、8 线程、无 imatrix，分别保留和去掉这个参数。逐张量比较，678 个张量中只有词嵌入发生变化：
 
@@ -48,7 +56,7 @@ if qtype in ["Q4_K_M", "Q5_K_M"]:
 | Q4_K_M | Q4_K，72 MiB | Q6_K，105 MiB | 33 MiB | 7.51% → 1.91% |
 | Q5_K_M | Q5_K，88 MiB | Q6_K，105 MiB | 17 MiB | 3.80% → 1.91% |
 
-误差为 `||反量化嵌入 - FP16 嵌入||₂ / ||FP16 嵌入||₂`，覆盖 65536 × 2048 个元素。这不是困惑度或下游任务准确率，不能据此声称回答质量提高了相同比例。要复测，可在 `--plan` 的 Q4/Q5 命令中删除该参数和它的值，另选输出文件名，使用 `gguf.dequantize` 还原该张量后比较。
+误差为 `||反量化嵌入 - FP16 嵌入||₂ / ||FP16 嵌入||₂`，覆盖 65536 × 2048 个元素。要复测，可在 `--plan` 的 Q4/Q5 命令中删除该参数和它的值，另选输出文件名，使用 `gguf.dequantize` 还原该张量后比较。
 
 ## 来源与改动
 
@@ -60,6 +68,5 @@ if qtype in ["Q4_K_M", "Q5_K_M"]:
 | [批量入口](convert.py) | 从本地 `rwkv-gguf-quant.py` 和 G1n `release.py` 整理，保留四档量化及词嵌入策略。独立版不依赖 NAS、发布账户或固定盘符。 |
 | GGUF 读写、实际量化 | [gguf-py](https://github.com/ggml-org/llama.cpp/tree/b13408/gguf-py)（使用 PyPI gguf 0.19.0）及 [llama.cpp b13408](https://github.com/ggml-org/llama.cpp/releases/tag/b13408)，[量化源码](https://github.com/ggml-org/llama.cpp/blob/7dcd1aff83d2f34f4187b7c38f5e3c84554e5ee4/src/llama-quant.cpp)。二进制程序、模型权重不随仓库分发。 |
 
-本地验证：G1d 0.1B 从 PTH 跑通五份产物；G1n 1.5B 上 b8419 和 b13408 四档各 678 个张量的有效数据逐字节一致。新版补齐四维描述，文件哈希因此不同。该结论限于上述样本和参数。
 
 第三方代码、模型及词表的权利归各自作者所有。来源标注不替代许可；对外再分发前请核实上游授权。
