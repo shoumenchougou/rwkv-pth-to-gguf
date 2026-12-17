@@ -1,4 +1,32 @@
-"""Quantize RWKV-7 G1 on CUDA with the current Python, or opt into WSL on Windows."""
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = [
+#     "gguf==0.19.0",
+#     "numpy==2.5.2; sys_platform == 'win32'",
+#     "numpy>=2.0,<3; sys_platform == 'linux'",
+#     "torch==2.9.1+cu128; sys_platform == 'win32'",
+#     "triton-windows==3.7.1.post27; sys_platform == 'win32'",
+#     "torch==2.12.0+cu130; sys_platform == 'linux'",
+#     "triton==3.7.0; sys_platform == 'linux'",
+# ]
+#
+# [tool.uv.sources]
+# torch = [
+#     { index = "cu128", marker = "sys_platform == 'win32'" },
+#     { index = "cu130", marker = "sys_platform == 'linux'" },
+# ]
+#
+# [[tool.uv.index]]
+# name = "cu128"
+# url = "https://download.pytorch.org/whl/cu128"
+# explicit = true
+#
+# [[tool.uv.index]]
+# name = "cu130"
+# url = "https://download.pytorch.org/whl/cu130"
+# explicit = true
+# ///
+"""Quantize an RWKV-7 G1 checkpoint on an NVIDIA GPU."""
 import argparse
 import hashlib
 import json
@@ -75,7 +103,7 @@ def wsl(args):
     def linux(path):
         return query("wslpath", "-a", "-u", str(path.resolve()))
 
-    python = os.environ.get("RWKV_WSL_PYTHON") or query("printenv", "HOME") + "/.venvs/rwkv-gguf/bin/python"
+    python = args.wsl_python or os.environ.get("RWKV_WSL_PYTHON") or query("printenv", "HOME") + "/.venvs/rwkv-gguf/bin/python"
     cmd = ["wsl.exe", "-e", python, "-u", linux(Path(__file__)), linux(args.source),
            "--output", linux(args.output), "--bits", *map(str, args.bits),
            "--tile", str(args.tile), "--chunk", str(args.chunk)]
@@ -97,9 +125,15 @@ def main():
     p.add_argument("--readme", type=Path, help="Model card to copy into the GGUF folder")
     p.add_argument("--wsl", action="store_true",
                    default=sys.platform == "win32" and os.environ.get("RWKV_GGUF_USE_WSL") == "1",
-                   help="Run in WSL2 instead of native Windows (also RWKV_GGUF_USE_WSL=1)")
+                   help="Run in WSL2 instead of native Windows")
+    p.add_argument("--wsl-python", metavar="PATH",
+                   help="Use this absolute Linux Python path in WSL2 (implies --wsl)")
     p.add_argument("--plan", action="store_true")
     a = p.parse_args()
+    if a.wsl_python is not None:
+        if not a.wsl_python.startswith("/"):
+            p.error("--wsl-python requires an absolute Linux path")
+        a.wsl = True
     if a.wsl and sys.platform != "win32":
         p.error("--wsl is for Windows hosts only; run directly inside Linux or WSL2")
     src = a.source.resolve()

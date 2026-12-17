@@ -56,7 +56,8 @@ class PlanTest(unittest.TestCase):
 
     def test_windows_bridge_passes_paths_as_arguments(self):
         args = type("Args", (), dict(source=Path("a b.pth"), output=Path("out"), bits=[4, 6],
-                                    tile=1024, chunk=2048, context_length=65536, readme=Path("card.md")))
+                                    tile=1024, chunk=2048, context_length=65536, readme=Path("card.md"),
+                                    wsl_python=None))
         with patch.dict(convert.os.environ, RWKV_WSL_PYTHON="/venv/bin/python"), \
              patch("subprocess.check_output", side_effect=lambda cmd, **kw: cmd[-1]), \
              patch("subprocess.run") as run:
@@ -98,6 +99,23 @@ class PlanTest(unittest.TestCase):
              patch("sys.stderr"), self.assertRaises(SystemExit) as error:
             convert.main()
         self.assertEqual(error.exception.code, 2)
+
+    def test_explicit_wsl_python_selects_bridge_and_overrides_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rwkv7-g1n-1.5b-ctx65536.pth"
+            src.touch()
+            python = "/opt/my env/bin/python"
+            args = ["convert.py", str(src), "--output", tmp, "--wsl-python", python]
+            with patch.object(sys, "platform", "win32"), patch.object(sys, "argv", args), \
+                 patch.dict(convert.os.environ, RWKV_WSL_PYTHON="/other/bin/python"), \
+                 patch("shutil.which", return_value="wsl.exe"), \
+                 patch("subprocess.check_output", side_effect=lambda cmd, **kw: cmd[-1]), \
+                 patch("subprocess.run") as run:
+                convert.main()
+                self.assertEqual(run.call_args.args[0][:3], ["wsl.exe", "-e", python])
+
+    def test_relative_wsl_python_rejected(self):
+        self.assertEqual(self.invoke("--wsl-python", "relative/bin/python", check=False).returncode, 2)
 
 
 if __name__ == "__main__":
