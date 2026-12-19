@@ -1,76 +1,78 @@
-# RWKV-7 PTH 转 GGUF
+# RWKV-7 PTH to GGUF
 
-把 RWKV-7 G1 文本模型的 `.pth` 转为 Q4、Q5、Q6 三档 GGUF。仓库已包含 [World 词表](assets/rwkv_vocab_v20230424.txt) 和[聊天模板](assets/fla-common/chat_template.jinja)。
+[![English](https://img.shields.io/badge/English-0969DA?style=flat-square)](README.md) [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-57606A?style=flat-square)](README.zh-CN.md)
 
-## 快速开始
+Convert an RWKV-7 G1 text model from `.pth` to Q4, Q5, and Q6 GGUF files. The repository includes the [World vocabulary](assets/rwkv_vocab_v20230424.txt) and [chat template](assets/fla-common/chat_template.jinja).
 
-需要 NVIDIA 显卡、兼容的驱动和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。Windows 可以直接运行，无需 WSL。
+## Quick start
 
-[下载并解压仓库](https://github.com/shoumenchougou/rwkv-pth-to-gguf/archive/refs/heads/main.zip)，把 [示例模型 G1n 1.5B](https://huggingface.co/BlinkDL/rwkv7-g1/blob/e2703625592aac50693ba6fa95d07f03f6ae067d/rwkv7-g1n-1.5b-20261212-ctx65536.pth) 放到 `convert.py` 旁边。在该目录打开终端，运行：
+You need an NVIDIA GPU, a compatible driver, and [uv](https://docs.astral.sh/uv/getting-started/installation/). Windows users can run the converter natively without WSL.
+
+[Download and extract the repository](https://github.com/shoumenchougou/rwkv-pth-to-gguf/archive/refs/heads/main.zip), then place the [G1n 1.5B example checkpoint](https://huggingface.co/BlinkDL/rwkv7-g1/blob/e2703625592aac50693ba6fa95d07f03f6ae067d/rwkv7-g1n-1.5b-20261212-ctx65536.pth) next to `convert.py`. Open a terminal in that directory and run:
 
 ```shell
 uv run convert.py rwkv7-g1n-1.5b-20261212-ctx65536.pth
 ```
 
-首次运行时，uv 会自动准备 Python 3.12 和依赖。Windows 版 PyTorch 下载量约 2.7 GiB，后续运行会复用缓存。
+On the first run, uv sets up Python 3.12 and installs the dependencies. The PyTorch download on Windows is about 2.7 GiB. Subsequent runs reuse the cache.
 
-看到 `Verified 3 files` 后，打开 `dist/rwkv7-g1n-1.5b-quant-gguf/` 取用模型。同级的 `.manifest.json` 记录文件大小和 SHA-256。
+When you see `Verified 3 files`, your models are ready in `dist/rwkv7-g1n-1.5b-quant-gguf/`. The `.manifest.json` file next to that directory lists each file's size and SHA-256 hash.
 
-换模型时，把文件名换成自己的 PTH 路径，保留 `rwkv7-系列-规模b-…` 的命名格式。**只要 Q4**，在命令末尾加 `--bits 4`。如果同名目录已存在，用 `--output` 换一个输出位置。
+To convert another model, replace the example filename with the path to your PTH file. Keep the `rwkv7-<series>-<size>b-…` naming pattern. For **Q4 only**, append `--bits 4`. If the output directory already exists, choose a different location with `--output`.
 
-| 想做什么 | 追加参数 |
+| To | Append |
 | --- | --- |
-| 选一个或多个档位 | `--bits 4 6` |
-| 更换输出目录，避免覆盖已有文件 | `--output ./out` |
-| 文件名没有 `ctx` 时指定上下文长度 | `--context-length 65536` |
-| 减少显存占用 | `--tile 1024 --chunk 2048` |
-| 只查看计划，不开始量化 | `--plan` |
+| Select one or more quantization levels | `--bits 4 6` |
+| Write to a different directory to avoid overwriting files | `--output ./out` |
+| Set the context length if the filename has no `ctx` tag | `--context-length 65536` |
+| Reduce VRAM usage | `--tile 1024 --chunk 2048` |
+| Preview the plan without quantizing | `--plan` |
 
 <details>
-<summary>已有 Python 环境？查看平台依赖和 WSL 用法</summary>
+<summary>Already have a Python environment? See platform dependencies and WSL instructions</summary>
 
-如果已经装好对应依赖，把 `uv run` 换成 `python` 即可。两种环境都使用 gguf 0.19.0，分别安装对应的 Triton 包。
+If you already have the dependencies installed, replace `uv run` with `python`. Both platforms use gguf 0.19.0. Install the Triton package for your platform.
 
-| 平台 | PyTorch | Triton | 依赖文件 |
+| Platform | PyTorch | Triton | Requirements |
 | --- | --- | --- | --- |
 | Windows x64 | 2.9.1+cu128 | triton-windows 3.7.1.post27 | [requirements-windows.txt](requirements-windows.txt) |
 | Linux / WSL2 | 2.12.0+cu130 | triton 3.7.0 | [requirements.txt](requirements.txt) |
 
-在 WSL2 终端内直接运行上面的命令即可。从 Windows 调用已有的 WSL2 环境时，用 `python convert.py` 并通过 `--wsl-python` 指定 Linux 解释器的绝对路径。
+In a WSL2 terminal, run the quick start command directly. To use an existing WSL2 environment from Windows, run `python convert.py` with `--wsl-python` followed by the absolute path to the Linux Python interpreter.
 
-更多选项见 `python convert.py --help`。
+For more options, run `python convert.py --help`.
 
 </details>
 
-## 精度测试：PPL 与 Uncheatable 2610
+## Accuracy: PPL and Uncheatable 2610
 
-在 RTX 4090 上测试 G1n 1.5B 20261212。两列数值越低越好。PPL 使用 15 篇文本，Uncheatable 2610 从 15 个类别各抽 5 篇，共 75 篇。
+We tested G1n 1.5B 20261212 on an RTX 4090. Lower is better for both metrics. The PPL test used 15 documents. The Uncheatable 2610 test used 75 documents, five from each of 15 categories.
 
-| 模型 | llama.cpp PPL | Uncheatable 2610 压缩率 |
+| Model | llama.cpp PPL | Uncheatable 2610 compression ratio |
 | --- | ---: | ---: |
 | FP16 | 7.4408 | 8.0669% |
-| 旧 Q4 · llama.cpp b8419 | 8.1174 | 8.4504% |
-| 新 Q4 · Windows 原生 | 7.7553 | 8.2457% |
-| 新 Q4 · WSL2 | 7.7741 | 8.2427% |
+| Previous Q4 · llama.cpp b8419 | 8.1174 | 8.4504% |
+| New Q4 · Native Windows | 7.7553 | 8.2457% |
+| New Q4 · WSL2 | 7.7741 | 8.2427% |
 
-[测试方法与依赖](benchmarks/README.md) · [原始分数与文件哈希](benchmarks/g1n-1.5b-q4.json)
+[Benchmark methods and dependencies](benchmarks/README.md) · [Raw scores and file hashes](benchmarks/g1n-1.5b-q4.json)
 
-## 量化与来源
+## Quantization and sources
 
-[量化脚本](scripts/quantize_rwkv7.py) 来自 RWKV 团队。每档都从原始 PTH 开始，使用 33 段内置文本校准。三档的词嵌入均为 Q6_K，主干六个投影和输出头分别使用 Q4_K、Q5_K、Q6_K。
+The RWKV team provided the [quantization script](scripts/quantize_rwkv7.py). Each quantization level starts from the original PTH checkpoint and uses 33 built-in text samples for calibration. All three levels use Q6_K for token embeddings. The six projection matrices in each block and the output head use Q4_K, Q5_K, or Q6_K to match the selected level.
 
-词表来自 [MollySophia/rwkv-mobile](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/assets/rwkv_vocab_v20230424.txt)，聊天模板与 RWKV G1n 的 FLA 版共用。GGUF 读写使用 [llama.cpp 的 gguf-py](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py)。
+The vocabulary comes from [MollySophia/rwkv-mobile](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/assets/rwkv_vocab_v20230424.txt). The converter uses the same chat template as the FLA version of RWKV G1n and reads and writes GGUF files with [llama.cpp's gguf-py](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py).
 
 <details>
-<summary>旧版为什么给 Q4、Q5 指定 Q6_K 词嵌入？</summary>
+<summary>Why did the previous converter use Q6_K token embeddings for Q4 and Q5?</summary>
 
-旧版使用 [rwkv-mobile 的转换器](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/converter/convert_rwkv_pth_to_gguf.py) 生成 FP16，再调用 llama.cpp [b8419](https://github.com/ggml-org/llama.cpp/releases/tag/b8419) 或 [b13408](https://github.com/ggml-org/llama.cpp/releases/tag/b13408) 量化。Q4、Q5 会额外传入 `--token-embedding-type q6_k`，用少量空间降低输入词嵌入的误差。这个参数只影响词嵌入。新版已内置这一选择。
+The previous workflow used the [rwkv-mobile converter](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/converter/convert_rwkv_pth_to_gguf.py) to produce FP16 files, then quantized them with llama.cpp [b8419](https://github.com/ggml-org/llama.cpp/releases/tag/b8419) or [b13408](https://github.com/ggml-org/llama.cpp/releases/tag/b13408). For Q4 and Q5, it passed `--token-embedding-type q6_k` to reduce input embedding error at a small cost in file size. This flag only affects token embeddings. The new converter uses Q6_K embeddings by default.
 
-G1n 1.5B 20261212、b13408、8 线程、无 imatrix 的对照结果如下。误差为词嵌入相对 FP16 的 L2 误差。
+The comparison below used G1n 1.5B 20261212, b13408, eight threads, and no importance matrix (imatrix). We measured relative L2 error against FP16 token embeddings.
 
-| 档位 | 默认嵌入 | 指定后 | 额外体积 | 嵌入相对 L2 误差（默认 → 指定） |
+| Level | Default embeddings | With override | Extra size | Relative L2 error (default → override) |
 |---|---|---|---:|---:|
-| Q4_K_M | Q4_K，72 MiB | Q6_K，105 MiB | 33 MiB | 7.51% → 1.91% |
-| Q5_K_M | Q5_K，88 MiB | Q6_K，105 MiB | 17 MiB | 3.80% → 1.91% |
+| Q4_K_M | Q4_K, 72 MiB | Q6_K, 105 MiB | 33 MiB | 7.51% → 1.91% |
+| Q5_K_M | Q5_K, 88 MiB | Q6_K, 105 MiB | 17 MiB | 3.80% → 1.91% |
 
 </details>
