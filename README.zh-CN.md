@@ -2,7 +2,7 @@
 
 [![English](https://img.shields.io/badge/English-57606A?style=flat-square)](README.md) [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0969DA?style=flat-square)](README.zh-CN.md)
 
-把 RWKV-7 G1 文本模型的 `.pth` 转为 Q4、Q5、Q6 三档 GGUF。仓库已包含 [World 词表](assets/rwkv_vocab_v20230424.txt) 和[聊天模板](assets/fla-common/chat_template.jinja)。
+把 RWKV-7 G1 文本模型的 `.pth` 转为 **FP16、Q8_0、Q6_K、Q5_K_M、Q4_K_M** 五档 GGUF。每个文件都包含 [World 词表](assets/rwkv_vocab_v20230424.txt) 和[聊天模板](assets/fla-common/chat_template.jinja)。
 
 ## 快速开始
 
@@ -16,13 +16,14 @@ uv run convert.py rwkv7-g1n-1.5b-20261212-ctx65536.pth
 
 首次运行时，uv 会自动准备 Python 3.12 和依赖。Windows 版 PyTorch 下载量约 2.7 GiB，后续运行会复用缓存。
 
-看到 `Verified 3 files` 后，打开 `dist/rwkv7-g1n-1.5b-quant-gguf/` 取用模型。同级的 `.manifest.json` 记录文件大小和 SHA-256。
+看到 `Verified 5 files` 后，打开 `dist/rwkv7-g1n-1.5b-quant-gguf/` 取用模型。同级的 `.manifest.json` 记录文件大小和 SHA-256。
 
 换模型时，把文件名换成自己的 PTH 路径，保留 `rwkv7-系列-规模b-…` 的命名格式。**只要 Q4**，在命令末尾加 `--bits 4`。如果同名目录已存在，用 `--output` 换一个输出位置。
 
 | 想做什么 | 追加参数 |
 | --- | --- |
-| 选一个或多个档位 | `--bits 4 6` |
+| 只生成 FP16 和 Q8_0 | `--bits 16 8` |
+| 只生成三档校准量化模型 | `--bits 4 5 6` |
 | 更换输出目录，避免覆盖已有文件 | `--output ./out` |
 | 文件名没有 `ctx` 时指定上下文长度 | `--context-length 65536` |
 | 减少显存占用 | `--tile 1024 --chunk 2048` |
@@ -46,20 +47,25 @@ uv run convert.py rwkv7-g1n-1.5b-20261212-ctx65536.pth
 
 ## 精度测试：PPL 与 Uncheatable 2610
 
-在 RTX 4090 上测试 G1n 1.5B 20261212。两列数值越低越好。PPL 使用 15 篇文本，Uncheatable 2610 从 15 个类别各抽 5 篇，共 75 篇。
+在 Windows 原生环境下用 RTX 4090 测试 G1n 1.5B 20261212。两项指标均越低越好。PPL 使用 15 篇文本，Uncheatable 2610 从 15 个类别各取 5 篇，共 75 篇。两组样本互不重叠。
 
 | 模型 | llama.cpp PPL | Uncheatable 2610 压缩率 |
 | --- | ---: | ---: |
 | FP16 | 7.4408 | 8.0669% |
-| 旧 Q4 · llama.cpp b8419 | 8.1174 | 8.4504% |
-| 新 Q4 · Windows 原生 | 7.7553 | 8.2457% |
-| 新 Q4 · WSL2 | 7.7741 | 8.2427% |
+| Q8_0 | 7.4509 | 8.0694% |
+| Q6_K | 7.4606 | 8.0802% |
+| Q5_K_M | 7.5215 | 8.1164% |
+| Q4_K_M | 7.7553 | 8.2457% |
 
-[测试方法与依赖](benchmarks/README.zh-CN.md) · [原始分数与文件哈希](benchmarks/g1n-1.5b-q4.json)
+本次直接从 PTH 生成的 FP16 和 Q8_0 文件，分别与此前发布的同档文件逐字节一致。
+
+[测试方法与依赖](benchmarks/README.zh-CN.md) · [原始分数与文件哈希](benchmarks/g1n-1.5b.json)
 
 ## 量化与来源
 
-[量化脚本](scripts/quantize_rwkv7.py) 来自 RWKV 团队。每档都从原始 PTH 开始，使用 33 段内置文本校准。三档的词嵌入均为 Q6_K，主干六个投影和输出头分别使用 Q4_K、Q5_K、Q6_K。
+五档都直接读取原始 PTH。FP16 和 Q8_0 无需校准。Q8_0 在内存中把每批权重舍入到 FP16 精度，再用 gguf-py 编码，无需中间的 FP16 GGUF 文件或额外的 llama.cpp 可执行程序。
+
+Q4、Q5、Q6 沿用 RWKV 团队的[量化算法](scripts/quantize_rwkv7.py)，使用 33 段内置文本校准。三档的词嵌入均为 Q6_K，主干六个投影和输出头分别使用 Q4_K、Q5_K、Q6_K。
 
 词表来自 [MollySophia/rwkv-mobile](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/assets/rwkv_vocab_v20230424.txt)，聊天模板与 RWKV G1n 的 FLA 版共用。GGUF 读写使用 [llama.cpp 的 gguf-py](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py)。
 

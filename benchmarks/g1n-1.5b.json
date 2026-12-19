@@ -1,0 +1,63 @@
+{
+  "checkpoint": "rwkv7-g1n-1.5b-20261212-ctx65536.pth",
+  "source_sha256": "060aabe067d97bfd085f14f36fb13f23610b6fecee994ab629d4950a4e7789c3",
+  "quantizer_sha256": "fdfec9119f812ce27cb89c2acfd1f59c37a1e19191b0041abd1d28df0e17b58f",
+  "template_sha256": "6929421a9212aff1046602142253e86bdcbb5b0f9d0045bf3f62ef4fd70d1e7d",
+  "calibration": {
+    "FP16, Q8_0": null,
+    "Q4_K_M, Q5_K_M, Q6_K": "extended, 24576 positions, 20 steps"
+  },
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "data": "https://huggingface.co/datasets/Jellyfish042/UncheatableEval-2026-10/tree/87a300906c15c2433c5285035042dabdcbec0725",
+  "perplexity": {
+    "backend": "llama-perplexity b8419 CUDA",
+    "samples": "6th per category, ordered by category name, joined with LF LF",
+    "context": 512,
+    "chunks": 53,
+    "text_sha256": "737b9859625a33e5b2ec09a268ad346a9664c005a3853fe7fae8184ebfbce932"
+  },
+  "uncheatable": {
+    "evaluator": "https://github.com/Jellyfish042/uncheatable_eval/blob/b18f91c6bc65f67e95a9f8519ae4a556d3269330/evaluator.py",
+    "samples": "first 5 per category, 75 documents",
+    "tokens": 136217,
+    "metric": "macro category compression rate in percent, BF16 cross-entropy"
+  },
+  "models": {
+    "FP16": {
+      "file": "rwkv7-g1n-1.5b-20261212-ctx65536-FP16.gguf",
+      "sha256": "50503ca42def531550e33326a5ab6a478f4ca2a5ab847d5be144f580d8e78b17",
+      "bytes": 3077771808,
+      "ppl": 7.4408,
+      "compression_percent": 8.066872266613217
+    },
+    "Q8_0": {
+      "file": "rwkv7-g1n-1.5b-Q8_0.gguf",
+      "sha256": "85051eb641ea57c34ffdf426b227227f5bc2ca4ec1cfe7dca0ae3ae8602769e5",
+      "bytes": 1693651488,
+      "ppl": 7.4509,
+      "compression_percent": 8.069438674999242
+    },
+    "Q6_K": {
+      "file": "rwkv7-g1n-1.5b-Q6_K.gguf",
+      "sha256": "dd220ebbc84be5ee9f2d26b6e50491afd46ccdf9188e1c5d618bec3438c24fd6",
+      "bytes": 1336087008,
+      "ppl": 7.4606,
+      "compression_percent": 8.080186636596846
+    },
+    "Q5_K_M": {
+      "file": "rwkv7-g1n-1.5b-Q5_K_M.gguf",
+      "sha256": "f87058966bea68691b7b352b101b46a94776cd09d1892247c99542d98fedd998",
+      "bytes": 1157829088,
+      "ppl": 7.5215,
+      "compression_percent": 8.116416672591038
+    },
+    "Q4_K_M": {
+      "file": "rwkv7-g1n-1.5b-Q4_K_M.gguf",
+      "sha256": "e379d7ed5e1c2c5a9be7fee5f680cbccdf730cf1e6baa661078843fbd2d08c22",
+      "bytes": 990056928,
+      "ppl": 7.7553,
+      "compression_percent": 8.245708332040888
+    }
+  },
+  "platform": "Windows x64"
+}

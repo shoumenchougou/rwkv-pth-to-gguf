@@ -8,7 +8,8 @@
 #   python quantize_rwkv7.py model.pth --bits 5 -o model.Q5_K.gguf
 #   python quantize_rwkv7.py model.pth --bits 6 -o model.Q6_K.gguf
 #
-# 三档均使用 Q6_K 词嵌入，联合优化 emb + ln0 和 head + ln_out。
+# Q4/Q5/Q6 使用 Q6_K 词嵌入，联合优化 emb + ln0 和 head + ln_out。
+# --bits 16 或 8 从 PTH 直接导出 FP16 或 Q8_0，不做校准。
 # 默认使用内置的 33 条独立校准文本，无需外部语料。已有输出文件不会被覆盖。
 # 默认使用仓库内的 World 词表和聊天模板。
 # 也可用 --vocab 指定本地词表。显存不足时可减小 --tile 和 --chunk：
@@ -1754,12 +1755,17 @@ def writer_for(args, path, w, layers, table):
     writer = gguf.GGUFWriter(path, "rwkv7")
     writer.add_type("model")
     writer.add_name(args.checkpoint.name)
+    direct = args.bits in (8, 16)
+    if direct:
+        writer.add_size_label(gguf.size_label(sum(t.numel() for t in w.values()), 0, 0, 0))
     match = re.search(r"ctx(\d+)", args.checkpoint.name)
     writer.add_context_length(args.context or (int(match[1]) if match else 65536))
     writer.add_embedding_length(c)
     writer.add_block_count(layers)
-    writer.add_feed_forward_length(w["blocks.0.ffn.key.weight"].shape[0])
-    writer.add_head_count(0)
+    hidden = w["blocks.0.ffn.key.weight"].shape[0]
+    if not direct:
+        writer.add_feed_forward_length(hidden)
+        writer.add_head_count(0)
     writer.add_float32("rwkv7.attention.layer_norm_epsilon", 1e-5)
     writer.add_uint32("rwkv7.wkv.head_size", 64)
     for key, role in zip("wavg", ("decay", "iclr", "value_residual_mix", "gate")):
@@ -1768,13 +1774,17 @@ def writer_for(args, path, w, layers, table):
             f"rwkv7.attention.{role}_lora_rank",
             w[f"blocks.{block}.att.{key}1"].shape[1],
         )
-    writer.add_quantization_version(2)
-    writer.add_file_type(
-        getattr(
-            gguf.LlamaFileType,
-            {4: "MOSTLY_Q4_K_M", 5: "MOSTLY_Q5_K_M", 6: "MOSTLY_Q6_K"}[args.bits],
-        )
-    )
+    # Preserve the original metadata order for each published format.
+    if direct:
+        writer.add_feed_forward_length(hidden)
+        if args.bits == 16:
+            writer.add_file_type(gguf.LlamaFileType.MOSTLY_F16)
+        writer.add_head_count(0)
+    else:
+        writer.add_quantization_version(2)
+        writer.add_file_type(getattr(gguf.LlamaFileType, {
+            4: "MOSTLY_Q4_K_M", 5: "MOSTLY_Q5_K_M", 6: "MOSTLY_Q6_K"
+        }[args.bits]))
     tokens = ["<s>"] + [f"[PAD{i}]" for i in range(1, 65536)]
     types = [3] + [5] * 65535
     for token, index in table.items():
@@ -1783,10 +1793,17 @@ def writer_for(args, path, w, layers, table):
     writer.add_tokenizer_model("rwkv")
     writer.add_token_list(tokens)
     writer.add_token_types(types)
-    writer.add_bos_token_id(0)
+    if not direct:
+        writer.add_bos_token_id(0)
     writer.add_eos_token_id(0)
+    if direct:
+        writer.add_bos_token_id(0)
     if args.chat_template:
         writer.add_chat_template(args.chat_template.read_text(encoding="utf8"))
+    if direct:
+        writer.add_quantization_version(2)
+        if args.bits == 8:
+            writer.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0)
     return writer
 
 
@@ -1950,6 +1967,87 @@ def load_checkpoint(source, work):
         return torch.load(replica, **options)
 
 
+def direct_tensors(w, layers, bits):
+    """Yield unpermuted weights in checkpoint (FP16) or llama.cpp (Q8_0) order."""
+    dense = Q.F16 if bits == 16 else Q.Q8_0
+    shared = {"token_embd.weight": (w["emb.weight"], dense)}
+    for suffix in ("weight", "bias"):
+        shared["token_embd_norm." + suffix] = (w["blocks.0.ln0." + suffix], Q.F32)
+        shared["output_norm." + suffix] = (w["ln_out." + suffix], Q.F32)
+    shared["output.weight"] = (w["head.weight"], dense)
+    if bits == 8:
+        yield from sorted(shared.items())
+    else:
+        yield "token_embd.weight", shared.pop("token_embd.weight")
+    for i in range(layers):
+        prefix = f"blocks.{i}."
+        z = {k[len(prefix):]: t.squeeze() for k, t in w.items() if k.startswith(prefix)}
+        if i == 0:
+            for n in "012":
+                z["att.v" + n] = z["att.a" + n]
+        tensors = {k: (t, Q.F32 if t.dtype == torch.float32 else Q.F16)
+                   for k, t in small_tensors(z)}
+        for role in ROLES:
+            key = role.replace("att.", "time_mix_").replace("ffn.", "channel_mix_")
+            tensors[key + ".weight"] = (z[role + ".weight"], dense)
+        if bits == 8:
+            order = sorted(tensors)
+        else:
+            # Layer zero has a dummy value branch interleaved with the a tensors.
+            mix = ("v1 a1 v2 a2 v0 a0 g1 g2" if i == 0 else "a1 a2 a0 g1 g2 v2 v1 v0")
+            order = ["attn_norm.weight", "attn_norm.bias", "attn_norm_2.weight", "attn_norm_2.bias"]
+            if i == 0:
+                for key in ("token_embd_norm.weight", "token_embd_norm.bias"):
+                    tensors[key] = shared.pop(key)
+                    order.append(key)
+            roles = f"lerp_fused w0 r_k w1 w2 {mix} k_k k_a receptance key value output ln"
+            order += ["time_mix_" + k + ".weight" for k in roles.split()]
+            order += ["time_mix_ln.bias", "channel_mix_lerp_k.weight",
+                      "channel_mix_key.weight", "channel_mix_value.weight"]
+        for key in order:
+            name = key if key.startswith("token_embd_norm.") else f"blk.{i}.{key}"
+            yield name, tensors[key]
+    if bits == 16:
+        yield from shared.items()
+
+
+def direct_data(t, kind, tile):
+    if kind != Q.Q8_0:
+        data = t.to(torch.float16 if kind == Q.F16 else torch.float32).contiguous().numpy()
+        if not np.isfinite(data).all():
+            raise ValueError("Nonfinite direct export tensor")
+        return data
+    block, size = gguf.GGML_QUANT_SIZES[kind]
+    data = np.empty((len(t), t.shape[1] // block * size), dtype=np.uint8)
+    for start in range(0, len(t), tile):
+        # Match llama.cpp's FP16 input precision without an intermediate GGUF.
+        rows = t[start:start + tile].half().float().numpy()
+        if not np.isfinite(rows).all():
+            raise ValueError("Nonfinite Q8_0 input")
+        data[start:start + len(rows)] = gguf.quants.quantize(rows, kind)
+    return data
+
+
+def build_direct(args, path, stats):
+    w = load_checkpoint(args.checkpoint, path.parent)
+    layers, c = validate(w)
+    stats.update(layers=layers, width=c, bits=args.bits)
+    writer = writer_for(args, path, w, layers, vocabulary(args.vocab))
+    # Register shapes first so the writer never holds a second model in RAM.
+    try:
+        for name, (t, kind) in direct_tensors(w, layers, args.bits):
+            block, size = gguf.GGML_QUANT_SIZES[kind]
+            writer.add_tensor_info(name, t.shape, np.dtype(np.float32),
+                                   t.numel() // block * size, raw_dtype=kind)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_ti_data_to_file()
+        for _, (t, kind) in direct_tensors(w, layers, args.bits):
+            writer.write_tensor_data(direct_data(t, kind, args.tile))
+    finally:
+        writer.close()
+
+
 def build(args, path, stats):
     start = time.perf_counter()
     w = load_checkpoint(args.checkpoint, path.parent)
@@ -2088,9 +2186,9 @@ def main():
     parser.add_argument(
         "--bits",
         type=int,
-        choices=(4, 5, 6),
+        choices=(4, 5, 6, 8, 16),
         default=4,
-        help="Q4_K, Q5_K or Q6_K body AND head. Embedding always Q6_K.",
+        help="Calibrated Q4/Q5/Q6 with Q6_K embeddings, or direct Q8_0 (8) / FP16 (16).",
     )
     parser.add_argument(
         "--vocab",
@@ -2176,37 +2274,41 @@ def main():
         or (args.context is not None and args.context < 1)
     ):
         parser.error("Use positive lengths, nonnegative steps and 0 < damp <= 1")
-    out = args.output or args.checkpoint.with_suffix(f".Q{args.bits}_K.gguf")
+    direct = args.bits in (8, 16)
+    label = {8: "Q8_0", 16: "FP16"}.get(args.bits, f"Q{args.bits}_K")
+    out = args.output or args.checkpoint.with_suffix(f".{label}.gguf")
     if not args.chat_template.read_text(encoding="utf-8").strip():
         parser.error("Cannot embed an empty chat template")
     if out.exists() or out.resolve() == args.checkpoint.resolve():
         parser.error(f"Refusing to overwrite {out}")
-    if not torch.cuda.is_available():
+    if not direct and not torch.cuda.is_available():
         parser.error("CUDA is required")
     out.parent.mkdir(parents=True, exist_ok=True)
     t = time.perf_counter()
-    torch.cuda.set_device(args.device)
-    torch.cuda.reset_peak_memory_stats()
-    torch.set_float32_matmul_precision("highest")
-    stats = {
-        "gpu": torch.cuda.get_device_name(),
-        "torch": str(torch.__version__),
-        "triton": triton.__version__,
-    }
+    stats = {"torch": str(torch.__version__)}
+    if not direct:
+        torch.cuda.set_device(args.device)
+        torch.cuda.reset_peak_memory_stats()
+        torch.set_float32_matmul_precision("highest")
+        stats.update(gpu=torch.cuda.get_device_name(), triton=triton.__version__)
     with (
         tempfile.TemporaryDirectory(dir=out.parent, prefix=".quantize-") as tmp,
         torch.inference_mode(),
     ):
         path = Path(tmp) / "writing.gguf"
-        build(args, path, stats)
+        if direct:
+            build_direct(args, path, stats)
+        else:
+            build(args, path, stats)
         os.link(path, out)
     stats.update(
         total_s=time.perf_counter() - t,
-        peak_allocated_GiB=torch.cuda.max_memory_allocated() / 2**30,
-        peak_reserved_GiB=torch.cuda.max_memory_reserved() / 2**30,
         bytes=out.stat().st_size,
         output=str(out),
     )
+    if not direct:
+        stats.update(peak_allocated_GiB=torch.cuda.max_memory_allocated() / 2**30,
+                     peak_reserved_GiB=torch.cuda.max_memory_reserved() / 2**30)
     print(json.dumps(stats, ensure_ascii=False), flush=True)
 
 

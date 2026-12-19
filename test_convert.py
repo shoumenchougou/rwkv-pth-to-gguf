@@ -18,17 +18,29 @@ class PlanTest(unittest.TestCase):
 
     def test_defaults(self):
         plan = json.loads(self.invoke().stdout)
-        self.assertEqual(list(plan), ["Q4_K_M", "Q5_K_M", "Q6_K"])
+        self.assertEqual(list(plan), ["FP16", "Q8_0", "Q4_K_M", "Q5_K_M", "Q6_K"])
         for q, cmd in plan.items():
             self.assertEqual(Path(cmd[2]), convert.SCRIPT)
             self.assertEqual(Path(cmd[3]).suffix, ".pth")
-            self.assertEqual(cmd[cmd.index("--bits") + 1], q[1])
+            self.assertEqual(cmd[cmd.index("--bits") + 1], "16" if q == "FP16" else q[1])
             self.assertEqual(cmd[cmd.index("--context") + 1], "65536")
-            self.assertEqual(cmd[cmd.index("--preset") + 1], "extended")
+            if q in ("FP16", "Q8_0"):
+                self.assertNotIn("--preset", cmd)
+            else:
+                self.assertEqual(cmd[cmd.index("--preset") + 1], "extended")
             for name, asset in [("--vocab", convert.VOCAB), ("--chat-template", convert.TEMPLATE)]:
                 self.assertEqual(Path(cmd[cmd.index(name) + 1]), asset)
                 self.assertTrue(asset.is_file())
-            self.assertEqual(Path(cmd[-1]).name, f"rwkv7-g1n-1.5b-{q}.gguf")
+            stem = Path(cmd[3]).stem if q == "FP16" else "rwkv7-g1n-1.5b"
+            self.assertEqual(Path(cmd[-1]).name, f"{stem}-{q}.gguf")
+
+    def test_direct_formats_are_independent(self):
+        for bit, label in (("8", "Q8_0"), ("16", "FP16")):
+            plan = json.loads(self.invoke("--bits", bit).stdout)
+            self.assertEqual(list(plan), [label])
+            self.assertEqual(Path(plan[label][3]).suffix, ".pth")
+        plan = json.loads(self.invoke("--bits", "4", "8", "16").stdout)
+        self.assertEqual(list(plan), ["Q4_K_M", "Q8_0", "FP16"])
 
     def test_one_bit_width(self):
         plan = json.loads(self.invoke("--bits", "4", "--tile", "1024", "--chunk", "2048").stdout)
@@ -38,7 +50,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--chunk") + 1], "2048")
 
     def test_bad_options(self):
-        for args in [("--bits", "4", "4"), ("--bits", "8"), ("--tile", "0"),
+        for args in [("--bits", "4", "4"), ("--bits", "7"), ("--tile", "0"),
                      ("--context-length", "8192"), ("--chunk", "-1")]:
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, check=False).returncode, 2)

@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parent
 SCRIPT = ROOT / "scripts/quantize_rwkv7.py"
 VOCAB = ROOT / "assets/rwkv_vocab_v20230424.txt"
 TEMPLATE = ROOT / "assets/fla-common/chat_template.jinja"
-QUANTS = {4: "Q4_K_M", 5: "Q5_K_M", 6: "Q6_K"}
+QUANTS = {16: "FP16", 8: "Q8_0", 4: "Q4_K_M", 5: "Q5_K_M", 6: "Q6_K"}
 PROJECTIONS = ("time_mix_key", "time_mix_value", "time_mix_receptance",
                "time_mix_output", "channel_mix_key", "channel_mix_value")
 
@@ -57,7 +57,7 @@ def validate(path, ctx, bits, reference=None):
     g = GGUFReader(str(path))
     expected = {
         "general.architecture": "rwkv7",
-        "general.file_type": int(getattr(LlamaFileType, "MOSTLY_" + QUANTS[bits])),
+        "general.file_type": int(getattr(LlamaFileType, "MOSTLY_" + ("F16" if bits == 16 else QUANTS[bits]))),
         "rwkv7.context_length": ctx,
         "tokenizer.chat_template": TEMPLATE.read_text(encoding="utf-8"),
         "tokenizer.ggml.bos_token_id": 0, "tokenizer.ggml.eos_token_id": 0,
@@ -69,9 +69,11 @@ def validate(path, ctx, bits, reference=None):
     tensors = {t.name: t for t in g.tensors}
     if len(tensors) != 6 + 28 * layers or len(tensors) != len(g.tensors):
         raise ValueError(f"{path}: missing or duplicate tensors")
-    kinds = {f"blk.{i}.{role}.weight": f"Q{bits}_K"
+    body = {16: "F16", 8: "Q8_0"}.get(bits, f"Q{bits}_K")
+    embedding = body if bits in (8, 16) else "Q6_K"
+    kinds = {f"blk.{i}.{role}.weight": body
              for i in range(layers) for role in PROJECTIONS}
-    kinds.update({"token_embd.weight": "Q6_K", "output.weight": f"Q{bits}_K"})
+    kinds.update({"token_embd.weight": embedding, "output.weight": body})
     for name, kind in kinds.items():
         if name not in tensors or tensors[name].tensor_type.name != kind:
             raise ValueError(f"{path}: expected {kind} for {name}")
@@ -86,12 +88,13 @@ def validate(path, ctx, bits, reference=None):
     if end != path.stat().st_size:
         raise ValueError(f"{path}: invalid file length")
     return shapes, {"file": path.name, "bytes": int(end), "tensors": len(tensors),
-                    "body_and_head": f"Q{bits}_K", "embedding": "Q6_K", "sha256": sha256(path)}
+                    "body_and_head": body, "embedding": embedding, "sha256": sha256(path)}
 
 
 def command(src, target, ctx, bits, args):
+    calibration = [] if bits in (8, 16) else ["--preset", "extended"]
     return [sys.executable, "-u", str(SCRIPT), str(src), "--bits", str(bits),
-            "--preset", "extended", "--context", str(ctx), "--vocab", str(VOCAB),
+            *calibration, "--context", str(ctx), "--vocab", str(VOCAB),
             "--chat-template", str(TEMPLATE), "--chunk", str(args.chunk),
             "--tile", str(args.tile), "-o", str(target)]
 
@@ -149,7 +152,7 @@ def main():
     prefix = m[1]
     out = a.output.resolve() / (prefix + "-quant-gguf")
     manifest = out.with_name(out.name + ".manifest.json")
-    names = {b: f"{prefix}-{QUANTS[b]}.gguf" for b in a.bits}
+    names = {b: f"{src.stem if b == 16 else prefix}-{QUANTS[b]}.gguf" for b in a.bits}
     if a.plan:
         if a.wsl:
             print("WSL2 requested. Preview uses host paths; no WSL process started.", file=sys.stderr)
@@ -180,7 +183,9 @@ def main():
             shutil.copyfile(a.readme, stage / "README.md")
         report = {"source": src.name, "source_sha256": sha256(src), "context": ctx,
                   "quantizer": SCRIPT.name, "quantizer_sha256": sha256(SCRIPT),
-                  "template_sha256": sha256(TEMPLATE), "preset": "extended", "files": records}
+                  "template_sha256": sha256(TEMPLATE),
+                  "preset": "extended" if any(b in (4, 5, 6) for b in a.bits) else None,
+                  "files": records}
         with manifest.open("x", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
         stage.rename(out)

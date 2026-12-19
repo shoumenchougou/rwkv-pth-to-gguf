@@ -2,7 +2,7 @@
 
 [![English](https://img.shields.io/badge/English-0969DA?style=flat-square)](README.md) [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-57606A?style=flat-square)](README.zh-CN.md)
 
-Convert an RWKV-7 G1 text model from `.pth` to Q4, Q5, and Q6 GGUF files. The repository includes the [World vocabulary](assets/rwkv_vocab_v20230424.txt) and [chat template](assets/fla-common/chat_template.jinja).
+Convert an RWKV-7 G1 text model from `.pth` to five GGUF formats: **FP16, Q8_0, Q6_K, Q5_K_M, and Q4_K_M**. Each file includes the [World vocabulary](assets/rwkv_vocab_v20230424.txt) and [chat template](assets/fla-common/chat_template.jinja).
 
 ## Quick start
 
@@ -16,13 +16,14 @@ uv run convert.py rwkv7-g1n-1.5b-20261212-ctx65536.pth
 
 On the first run, uv sets up Python 3.12 and installs the dependencies. The PyTorch download on Windows is about 2.7 GiB. Subsequent runs reuse the cache.
 
-When you see `Verified 3 files`, your models are ready in `dist/rwkv7-g1n-1.5b-quant-gguf/`. The `.manifest.json` file next to that directory lists each file's size and SHA-256 hash.
+When you see `Verified 5 files`, your models are ready in `dist/rwkv7-g1n-1.5b-quant-gguf/`. The `.manifest.json` file next to that directory lists each file's size and SHA-256 hash.
 
 To convert another model, replace the example filename with the path to your PTH file. Keep the `rwkv7-<series>-<size>b-…` naming pattern. For **Q4 only**, append `--bits 4`. If the output directory already exists, choose a different location with `--output`.
 
 | To | Append |
 | --- | --- |
-| Select one or more quantization levels | `--bits 4 6` |
+| Export only FP16 and Q8_0 | `--bits 16 8` |
+| Export only the three calibrated formats | `--bits 4 5 6` |
 | Write to a different directory to avoid overwriting files | `--output ./out` |
 | Set the context length if the filename has no `ctx` tag | `--context-length 65536` |
 | Reduce VRAM usage | `--tile 1024 --chunk 2048` |
@@ -46,20 +47,25 @@ For more options, run `python convert.py --help`.
 
 ## Accuracy: PPL and Uncheatable 2610
 
-We tested G1n 1.5B 20261212 on an RTX 4090. Lower is better for both metrics. The PPL test used 15 documents. The Uncheatable 2610 test used 75 documents, five from each of 15 categories.
+We tested G1n 1.5B 20261212 on an RTX 4090 running native Windows. Lower is better for both metrics. PPL used 15 documents. Uncheatable 2610 used a separate sample of 75 documents, five from each of 15 categories.
 
 | Model | llama.cpp PPL | Uncheatable 2610 compression ratio |
 | --- | ---: | ---: |
 | FP16 | 7.4408 | 8.0669% |
-| Previous Q4 · llama.cpp b8419 | 8.1174 | 8.4504% |
-| New Q4 · Native Windows | 7.7553 | 8.2457% |
-| New Q4 · WSL2 | 7.7741 | 8.2427% |
+| Q8_0 | 7.4509 | 8.0694% |
+| Q6_K | 7.4606 | 8.0802% |
+| Q5_K_M | 7.5215 | 8.1164% |
+| Q4_K_M | 7.7553 | 8.2457% |
 
-[Benchmark methods and dependencies](benchmarks/README.md) · [Raw scores and file hashes](benchmarks/g1n-1.5b-q4.json)
+For this checkpoint, the FP16 and Q8_0 files exported directly from the PTH were byte-for-byte identical to their previously released counterparts.
+
+[Benchmark methods and dependencies](benchmarks/README.md) · [Raw scores and file hashes](benchmarks/g1n-1.5b.json)
 
 ## Quantization and sources
 
-The RWKV team provided the [quantization script](scripts/quantize_rwkv7.py). Each quantization level starts from the original PTH checkpoint and uses 33 built-in text samples for calibration. All three levels use Q6_K for token embeddings. The six projection matrices in each block and the output head use Q4_K, Q5_K, or Q6_K to match the selected level.
+All five formats start directly from the original PTH checkpoint. FP16 and Q8_0 skip calibration. Q8_0 rounds each tile to FP16 in memory before encoding it with gguf-py. It requires neither an intermediate FP16 GGUF file nor a separate llama.cpp executable.
+
+Q4, Q5, and Q6 use the RWKV team's [quantization algorithm](scripts/quantize_rwkv7.py) with 33 built-in calibration samples and Q6_K token embeddings. The six projection matrices in each block and the output head use Q4_K, Q5_K, or Q6_K to match the selected level.
 
 The vocabulary comes from [MollySophia/rwkv-mobile](https://github.com/MollySophia/rwkv-mobile/blob/f088e97b8cf7893311361f397781c7ec08b9fa79/assets/rwkv_vocab_v20230424.txt). The converter uses the same chat template as the FLA version of RWKV G1n and reads and writes GGUF files with [llama.cpp's gguf-py](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py).
 
